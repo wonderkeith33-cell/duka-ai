@@ -5,6 +5,7 @@ import os
 
 import httpx
 
+import database
 from settings import get_business_settings
 
 RETRY_DELAYS = (1.0, 2.0)
@@ -13,6 +14,14 @@ MAX_SEND_ATTEMPTS = len(RETRY_DELAYS) + 1
 
 def _is_retryable_status(status_code: int) -> bool:
     return status_code == 429 or status_code >= 500
+
+
+def _record_failed_send(to: str, phone_number_id: str, reason: str) -> None:
+    """Save a failed WhatsApp send in the database. Never stop the send flow."""
+    try:
+        database.save_failed_message(phone_number_id, to, reason)
+    except Exception as error:
+        print(f"Failed message save error: {type(error).__name__}")
 
 
 def _same_phone(first: str, second: str) -> bool:
@@ -73,11 +82,13 @@ async def _send_message(
             if 200 <= response.status_code < 300:
                 return True
             print(f"WhatsApp send failed: {response.status_code}")
-            if not _is_retryable_status(response.status_code):
-                return False
             failure_reason = f"HTTP {response.status_code}"
+            if not _is_retryable_status(response.status_code):
+                _record_failed_send(payload.get("to", ""), phone_number_id, failure_reason)
+                return False
         if attempt < MAX_SEND_ATTEMPTS - 1:
             await asyncio.sleep(RETRY_DELAYS[attempt])
+    _record_failed_send(payload.get("to", ""), phone_number_id, failure_reason)
     if notify_owner:
         try:
             await _notify_owner_of_failure(

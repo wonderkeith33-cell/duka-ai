@@ -92,3 +92,12 @@ create table if not exists processed_messages (
     business_id text,
     created_at timestamptz default now()
 );
+
+-- Failed WhatsApp sends, so the owner can see them
+create table if not exists failed_messages (
+    id uuid primary key default gen_random_uuid(),
+    business_id text,
+    to_phone text,
+    reason text,
+    created_at timestamptz default now()
+);
