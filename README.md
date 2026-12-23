@@ -48,14 +48,16 @@ The scheduler runs inside the app every minute. Set `SCHEDULER_ENABLED=false` on
 On the Render free plan, the web service sleeps when it has no traffic. The in-app scheduler also stops while the service sleeps. To run due daily summaries and booking reminders on time, call the protected endpoint `/jobs/run` from an external cron.
 
 1. Set `JOBS_RUN_TOKEN` to a long random string in the Render dashboard. The endpoint returns 503 when this value is missing, and 403 when the `X-Jobs-Token` header is missing or wrong.
-2. In your cron service (for example Render Cron Job or cron-job.org), add a job that runs every 5 to 15 minutes:
+2. `render.yaml` includes a Render Cron Job named `duka-ai-jobs`. It runs every 10 minutes in UTC (`*/10 * * * *`). It runs `python run_jobs.py`, which sends:
 
    ```bash
    curl -X POST "https://YOUR-APP.onrender.com/jobs/run" \
      -H "X-Jobs-Token: YOUR_JOBS_RUN_TOKEN"
    ```
 
-3. Every POST wakes the sleeping service and runs the due jobs. The reply is JSON with the business IDs that got a daily summary, the booking reminders that were sent, and any job that failed.
+   The cron job copies `JOBS_RUN_TOKEN` from the `duka-ai` web service. If your web URL is not `https://duka-ai.onrender.com`, change `APP_BASE_URL` in the cron job settings in Render. Render Cron Jobs need a paid plan (minimum $1 per month).
+3. If you use another cron service instead, like cron-job.org, add a job that runs every 5 to 15 minutes with the same URL method and `X-Jobs-Token` header.
+4. Every POST wakes the sleeping service and runs the due jobs. The reply is JSON with the business IDs that got a daily summary, the booking reminders that were sent, and any job that failed.
 
 The jobs are safe to call often. A daily summary is sent only once per Kenya date, and each booking reminder is marked after it is sent. Keep `SCHEDULER_ENABLED=true` so jobs also run while the service is awake.
 

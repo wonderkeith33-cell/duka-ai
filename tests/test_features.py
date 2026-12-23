@@ -104,6 +104,26 @@ class TestBookingReminders(unittest.IsolatedAsyncioTestCase):
         self.assertIn("tomorrow at 15:00", send.await_args.args[1])
         mark.assert_called_once_with("b1", "day_before")
 
+    async def test_day_before_reminder_same_day_says_today(self):
+        now = datetime(2026, 12, 22, 15, 0, tzinfo=KENYA_TZ)
+        booking = {
+            "id": "b3",
+            "customer_phone": "254700000103",
+            "service": "Haircut",
+            "booking_time": "2026-12-22T18:00:00+03:00",
+            "status": "pending",
+        }
+        with patch("features.database.get_businesses", return_value=[self._row()]), \
+             patch("features.database.get_bookings_for_business", return_value=[booking]), \
+             patch("features.database.mark_booking_reminder_sent") as mark, \
+             patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
+            sent = await features.run_booking_reminders(now=now)
+        self.assertEqual(sent, [("b3", "day_before")])
+        body = send.await_args.args[1]
+        self.assertIn("today at 18:00", body)
+        self.assertNotIn("tomorrow", body)
+        mark.assert_called_once_with("b3", "day_before")
+
     async def test_two_hour_reminder_sent(self):
         now = datetime(2026, 12, 22, 15, 30, tzinfo=KENYA_TZ)
         booking = {

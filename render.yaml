@@ -37,3 +37,19 @@ services:
         sync: false
       - key: DARAJA_BASE_URL
         value: https://sandbox.safaricom.co.ke
+
+  - type: cron
+    name: duka-ai-jobs
+    runtime: python
+    plan: starter
+    schedule: "*/10 * * * *"
+    buildCommand: "true"
+    startCommand: python run_jobs.py
+    envVars:
+      - key: APP_BASE_URL
+        value: https://duka-ai.onrender.com
+      - key: JOBS_RUN_TOKEN
+        fromService:
+          type: web
+          name: duka-ai
+          envVarKey: JOBS_RUN_TOKEN

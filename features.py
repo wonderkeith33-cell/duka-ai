@@ -169,9 +169,10 @@ async def run_booking_reminders(now: Optional[datetime] = None) -> list:
                 not booking.get("reminder_day_before_sent")
                 and timedelta(hours=2) < time_left <= timedelta(hours=24)
             ):
+                day_word = "today" if booking_at.date() == local_now.date() else "tomorrow"
                 body = (
                     f"Reminder from {settings.business_name}: your booking "
-                    f"({service}) is tomorrow at {booking_at.strftime('%H:%M')}."
+                    f"({service}) is {day_word} at {booking_at.strftime('%H:%M')}."
                 )
                 await messaging.send_text_message(customer, body, business_id)
                 database.mark_booking_reminder_sent(booking_id, "day_before")
