@@ -224,7 +224,7 @@ async def send_price_list_with_photos(
         else:
             await messaging.send_text_message(to, caption, business_id)
 
-    await send_text_message(to, "Reply with what you want to order.", business_id)
+    await messaging.send_text_message(to, "Reply with what you want to order.", business_id)
     return True
 
 
