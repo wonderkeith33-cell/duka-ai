@@ -101,6 +101,14 @@ async def _send_customer_reply(to: str, body: str, phone_number_id: str) -> None
         print(f"M-Pesa reply error: {type(error).__name__}")
 
 
+async def _send_owner_reply(to: str, body: str, phone_number_id: str) -> None:
+    """Send an M-Pesa owner alert in the background and log any unexpected error."""
+    try:
+        await send_text_message(to, body, phone_number_id)
+    except Exception as error:
+        print(f"M-Pesa owner alert error: {type(error).__name__}")
+
+
 async def _process_webhook(data: dict[str, Any]) -> None:
     """Handle each message in a verified webhook payload."""
     for entry in data.get("entry", []):
@@ -297,6 +305,10 @@ async def mpesa_callback(request: Request, background_tasks: BackgroundTasks) ->
 
     customer_phone = phone or order.get("customer_phone")
     business_phone_number_id = order.get("business_id", "")
+    owner_phone = ""
+    if business_phone_number_id:
+        owner_phone = get_business_settings(business_phone_number_id).owner_phone
+    expected_amount = order.get("amount")
 
     # Reject if the paying phone does not match the order owner.
     def _norm(p):
@@ -307,6 +319,14 @@ async def mpesa_callback(request: Request, background_tasks: BackgroundTasks) ->
 
     if phone and order.get("customer_phone") and _norm(phone) != _norm(order.get("customer_phone")):
         database.update_order_payment(checkout_id, "phone_mismatch", None, None)
+        if owner_phone:
+            background_tasks.add_task(
+                _send_owner_reply,
+                owner_phone,
+                f"Payment phone did not match order {order.get('id')}: "
+                f"customer {order.get('customer_phone')} paid from {phone}.",
+                business_phone_number_id,
+            )
         return {"status": "phone mismatch"}
 
     if result_code != 0:
@@ -314,10 +334,17 @@ async def mpesa_callback(request: Request, background_tasks: BackgroundTasks) ->
         background_tasks.add_task(
             _send_customer_reply, customer_phone, f"Payment was not completed: {result_desc}", business_phone_number_id
         )
+        if owner_phone:
+            background_tasks.add_task(
+                _send_owner_reply,
+                owner_phone,
+                f"Payment failed for order {order.get('id')} from {customer_phone}: "
+                f"{result_desc}. Amount: {expected_amount}.",
+                business_phone_number_id,
+            )
         return {"status": "failed"}
 
     # Verify amount matches.
-    expected_amount = order.get("amount")
     if expected_amount is not None and amount is not None and abs(float(expected_amount) - amount) > 0.01:
         database.update_order_payment(checkout_id, "amount_mismatch", None, amount)
         background_tasks.add_task(
@@ -326,6 +353,14 @@ async def mpesa_callback(request: Request, background_tasks: BackgroundTasks) ->
             "Payment amount did not match the order. The owner will contact you.",
             business_phone_number_id,
         )
+        if owner_phone:
+            background_tasks.add_task(
+                _send_owner_reply,
+                owner_phone,
+                f"Payment amount did not match order {order.get('id')} from {customer_phone}: "
+                f"expected {expected_amount}, received {amount}.",
+                business_phone_number_id,
+            )
         return {"status": "amount mismatch"}
 
     database.update_order_payment(checkout_id, "paid", receipt, amount)
