@@ -44,7 +44,7 @@ class TestDailySummary(unittest.IsolatedAsyncioTestCase):
              patch("features.database.get_orders_today", return_value=orders), \
              patch("features.database.get_bookings_today", return_value=[{}, {}]), \
              patch("features.database.mark_daily_summary_sent") as mark, \
-             patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=True) as send:
             sent = await features.run_daily_summaries(now=now)
         self.assertEqual(sent, ["pid1"])
         send.assert_awaited_once()
@@ -54,6 +54,18 @@ class TestDailySummary(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Pending orders: 1", body)
         self.assertIn("New bookings today: 2", body)
         mark.assert_called_once_with("pid1", "2026-12-22")
+
+    async def test_failed_summary_not_marked(self):
+        now = datetime(2026, 12, 22, 19, 5, tzinfo=KENYA_TZ)
+        with patch("features.database.get_businesses", return_value=[self._row()]), \
+             patch("features.database.get_orders_today", return_value=[]), \
+             patch("features.database.get_bookings_today", return_value=[]), \
+             patch("features.database.mark_daily_summary_sent") as mark, \
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=False) as send:
+            sent = await features.run_daily_summaries(now=now)
+        self.assertEqual(sent, [])
+        send.assert_awaited_once()
+        mark.assert_not_called()
 
     async def test_disabled_summary_skipped(self):
         now = datetime(2026, 12, 22, 19, 5, tzinfo=KENYA_TZ)
@@ -98,11 +110,29 @@ class TestBookingReminders(unittest.IsolatedAsyncioTestCase):
         with patch("features.database.get_businesses", return_value=[self._row()]), \
              patch("features.database.get_bookings_for_business", return_value=[booking]), \
              patch("features.database.mark_booking_reminder_sent") as mark, \
-             patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=True) as send:
             sent = await features.run_booking_reminders(now=now)
         self.assertEqual(sent, [("b1", "day_before")])
         self.assertIn("tomorrow at 15:00", send.await_args.args[1])
         mark.assert_called_once_with("b1", "day_before")
+
+    async def test_failed_day_before_reminder_not_marked(self):
+        now = datetime(2026, 12, 22, 15, 0, tzinfo=KENYA_TZ)
+        booking = {
+            "id": "b1",
+            "customer_phone": "254700000101",
+            "service": "Haircut",
+            "booking_time": "2026-12-23T15:00:00+03:00",
+            "status": "pending",
+        }
+        with patch("features.database.get_businesses", return_value=[self._row()]), \
+             patch("features.database.get_bookings_for_business", return_value=[booking]), \
+             patch("features.database.mark_booking_reminder_sent") as mark, \
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=False) as send:
+            sent = await features.run_booking_reminders(now=now)
+        self.assertEqual(sent, [])
+        send.assert_awaited_once()
+        mark.assert_not_called()
 
     async def test_day_before_reminder_same_day_says_today(self):
         now = datetime(2026, 12, 22, 15, 0, tzinfo=KENYA_TZ)
@@ -116,7 +146,7 @@ class TestBookingReminders(unittest.IsolatedAsyncioTestCase):
         with patch("features.database.get_businesses", return_value=[self._row()]), \
              patch("features.database.get_bookings_for_business", return_value=[booking]), \
              patch("features.database.mark_booking_reminder_sent") as mark, \
-             patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=True) as send:
             sent = await features.run_booking_reminders(now=now)
         self.assertEqual(sent, [("b3", "day_before")])
         body = send.await_args.args[1]
@@ -136,11 +166,29 @@ class TestBookingReminders(unittest.IsolatedAsyncioTestCase):
         with patch("features.database.get_businesses", return_value=[self._row()]), \
              patch("features.database.get_bookings_for_business", return_value=[booking]), \
              patch("features.database.mark_booking_reminder_sent") as mark, \
-             patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=True) as send:
             sent = await features.run_booking_reminders(now=now)
         self.assertEqual(sent, [("b2", "two_hours")])
         self.assertIn("2 hours", send.await_args.args[1])
         mark.assert_called_once_with("b2", "two_hours")
+
+    async def test_failed_two_hour_reminder_not_marked(self):
+        now = datetime(2026, 12, 22, 15, 30, tzinfo=KENYA_TZ)
+        booking = {
+            "id": "b2",
+            "customer_phone": "254700000102",
+            "service": "Haircut",
+            "booking_time": "2026-12-22T17:00:00+03:00",
+            "status": "pending",
+        }
+        with patch("features.database.get_businesses", return_value=[self._row()]), \
+             patch("features.database.get_bookings_for_business", return_value=[booking]), \
+             patch("features.database.mark_booking_reminder_sent") as mark, \
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=False) as send:
+            sent = await features.run_booking_reminders(now=now)
+        self.assertEqual(sent, [])
+        send.assert_awaited_once()
+        mark.assert_not_called()
 
     async def test_disabled_reminders_skipped(self):
         now = datetime(2026, 12, 22, 15, 0, tzinfo=KENYA_TZ)
@@ -199,13 +247,49 @@ class TestOffers(unittest.IsolatedAsyncioTestCase):
              patch("features.database.create_offer", return_value={"id": "offer1"}), \
              patch("features.database.add_offer_recipient") as add_recipient, \
              patch("features.database.update_offer_sent_count") as update_count, \
-             patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=True) as send:
             ok, message = await features.send_offer_to_customers("pid1", business, "10% off rice")
         self.assertTrue(ok)
         self.assertIn("2 customer", message)
         self.assertEqual(send.await_count, 2)
         self.assertEqual(add_recipient.call_count, 2)
         update_count.assert_called_once_with("offer1", 2)
+
+    async def test_offer_counts_only_successful_sends(self):
+        business = S.BusinessSettings(**BASE_SETTINGS, offers_enabled=True, offers_monthly_limit=1)
+        customers = [
+            {"phone": "254700000101"},
+            {"phone": "254700000102"},
+            {"phone": "254700000103"},
+        ]
+        with patch("features.database.count_offers_this_month", return_value=0), \
+             patch("features.database.get_opted_in_customers", return_value=customers), \
+             patch("features.database.create_offer", return_value={"id": "offer1"}), \
+             patch("features.database.add_offer_recipient") as add_recipient, \
+             patch("features.database.update_offer_sent_count") as update_count, \
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, side_effect=[True, False, True]):
+            ok, message = await features.send_offer_to_customers("pid1", business, "10% off rice")
+        self.assertTrue(ok)
+        self.assertIn("2 customer", message)
+        self.assertEqual([c.args[1] for c in add_recipient.call_args_list], ["254700000101", "254700000103"])
+        update_count.assert_called_once_with("offer1", 2)
+
+    async def test_offer_not_saved_when_all_sends_fail(self):
+        business = S.BusinessSettings(**BASE_SETTINGS, offers_enabled=True, offers_monthly_limit=1)
+        customers = [{"phone": "254700000101"}, {"phone": "254700000102"}]
+        with patch("features.database.count_offers_this_month", return_value=0), \
+             patch("features.database.get_opted_in_customers", return_value=customers), \
+             patch("features.database.create_offer") as create_offer, \
+             patch("features.database.add_offer_recipient") as add_recipient, \
+             patch("features.database.update_offer_sent_count") as update_count, \
+             patch("features.messaging.send_text_message", new_callable=AsyncMock, return_value=False) as send:
+            ok, message = await features.send_offer_to_customers("pid1", business, "10% off rice")
+        self.assertFalse(ok)
+        self.assertIn("not sent", message)
+        self.assertEqual(send.await_count, 2)
+        create_offer.assert_not_called()
+        add_recipient.assert_not_called()
+        update_count.assert_not_called()
 
     async def test_disabled_offers_skipped(self):
         business = S.BusinessSettings(**BASE_SETTINGS, offers_enabled=False)
