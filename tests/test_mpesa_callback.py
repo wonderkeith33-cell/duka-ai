@@ -59,7 +59,9 @@ class TestMpesaCallback(unittest.TestCase):
             }
         }
         with patch("webhook.database.get_order_by_checkout", return_value=order), \
-             patch("webhook.database.update_order_payment") as upd:
+             patch("webhook.database.update_order_payment") as upd, \
+             patch("webhook.get_business_settings"), \
+             patch("webhook.send_text_message", new_callable=AsyncMock):
             response = self._post(token="secret-token", payload=payload)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json().get("status"), "amount mismatch")
@@ -105,11 +107,92 @@ class TestMpesaCallback(unittest.TestCase):
         }
         with patch("webhook.database.get_order_by_checkout", return_value=order), \
              patch("webhook.database.update_order_payment") as upd, \
+             patch("webhook.get_business_settings"), \
              patch("webhook.send_text_message", new_callable=AsyncMock):
             response = self._post(token="secret-token", payload=payload)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json().get("status"), "failed")
         upd.assert_called_with("abc", "failed", None, None)
+
+    def test_failed_payment_notifies_owner(self):
+        order = {"id": "ord-1", "status": "pending", "customer_phone": "254700000000", "business_id": "pid", "amount": 100}
+        payload = {
+            "Body": {
+                "stkCallback": {
+                    "CheckoutRequestID": "abc",
+                    "ResultCode": 1,
+                    "ResultDesc": "Insufficient funds",
+                }
+            }
+        }
+        owner = type("Settings", (), {"owner_phone": "254700000001"})()
+        with patch("webhook.database.get_order_by_checkout", return_value=order), \
+             patch("webhook.database.update_order_payment"), \
+             patch("webhook.get_business_settings", return_value=owner), \
+             patch("webhook.send_text_message", new_callable=AsyncMock) as send:
+            response = self._post(token="secret-token", payload=payload)
+        self.assertEqual(response.json().get("status"), "failed")
+        owner_calls = [c for c in send.await_args_list if c.args[0] == "254700000001"]
+        self.assertEqual(len(owner_calls), 1)
+        self.assertIn("Payment failed", owner_calls[0].args[1])
+        self.assertIn("ord-1", owner_calls[0].args[1])
+        self.assertIn("Insufficient funds", owner_calls[0].args[1])
+
+    def test_amount_mismatch_notifies_owner(self):
+        order = {"id": "ord-2", "status": "pending", "customer_phone": "254700000000", "business_id": "pid", "amount": 100}
+        payload = {
+            "Body": {
+                "stkCallback": {
+                    "CheckoutRequestID": "abc",
+                    "ResultCode": 0,
+                    "CallbackMetadata": {"Item": [{"Name": "Amount", "Value": 50}]},
+                }
+            }
+        }
+        owner = type("Settings", (), {"owner_phone": "254700000001"})()
+        with patch("webhook.database.get_order_by_checkout", return_value=order), \
+             patch("webhook.database.update_order_payment"), \
+             patch("webhook.get_business_settings", return_value=owner), \
+             patch("webhook.send_text_message", new_callable=AsyncMock) as send:
+            response = self._post(token="secret-token", payload=payload)
+        self.assertEqual(response.json().get("status"), "amount mismatch")
+        owner_calls = [c for c in send.await_args_list if c.args[0] == "254700000001"]
+        self.assertEqual(len(owner_calls), 1)
+        self.assertIn("did not match", owner_calls[0].args[1])
+        self.assertIn("ord-2", owner_calls[0].args[1])
+        self.assertIn("expected 100", owner_calls[0].args[1])
+        self.assertIn("received 50.0", owner_calls[0].args[1])
+
+    def test_phone_mismatch_notifies_owner(self):
+        order = {"id": "ord-3", "status": "pending", "customer_phone": "254700000000", "business_id": "pid", "amount": 100}
+        payload = {
+            "Body": {
+                "stkCallback": {
+                    "CheckoutRequestID": "abc",
+                    "ResultCode": 0,
+                    "CallbackMetadata": {
+                        "Item": [
+                            {"Name": "Amount", "Value": 100},
+                            {"Name": "MpesaReceiptNumber", "Value": "R1"},
+                            {"Name": "PhoneNumber", "Value": 254711111111},
+                        ]
+                    },
+                }
+            }
+        }
+        owner = type("Settings", (), {"owner_phone": "254700000001"})()
+        with patch("webhook.database.get_order_by_checkout", return_value=order), \
+             patch("webhook.database.update_order_payment") as upd, \
+             patch("webhook.get_business_settings", return_value=owner), \
+             patch("webhook.send_text_message", new_callable=AsyncMock) as send:
+            response = self._post(token="secret-token", payload=payload)
+        self.assertEqual(response.json().get("status"), "phone mismatch")
+        upd.assert_called_with("abc", "phone_mismatch", None, None)
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args[0], "254700000001")
+        self.assertIn("phone did not match", send.await_args.args[1])
+        self.assertIn("ord-3", send.await_args.args[1])
+        self.assertIn("254711111111", send.await_args.args[1])
 
 class TestMpesaCallbackReplyTime(unittest.IsolatedAsyncioTestCase):
     async def test_reply_sent_after_answer(self):
@@ -143,6 +226,7 @@ class TestMpesaCallbackReplyTime(unittest.IsolatedAsyncioTestCase):
         tasks = BackgroundTasks()
         with patch("webhook.database.get_order_by_checkout", return_value=order), \
              patch("webhook.database.update_order_payment"), \
+             patch("webhook.get_business_settings"), \
              patch("webhook.send_text_message", new_callable=AsyncMock) as send:
             result = await webhook.mpesa_callback(request, tasks)
             send.assert_not_awaited()
