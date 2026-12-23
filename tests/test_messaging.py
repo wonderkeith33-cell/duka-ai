@@ -5,6 +5,18 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 import messaging
+from settings import BusinessSettings
+
+
+OWNER_SETTINGS = BusinessSettings(
+    business_name="Demo",
+    business_type="shop",
+    opening_hours="8am-6pm",
+    price_list="Rice: 120",
+    location="Nairobi",
+    tone_of_voice="friendly",
+    owner_phone="254700000999",
+)
 
 
 class FakeResponse:
@@ -117,6 +129,114 @@ class TestSendMessage(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ok)
         send.assert_awaited_once()
         self.assertEqual(send.await_args.args[0]["type"], "image")
+
+
+class TestFailedSendOwnerAlert(unittest.IsolatedAsyncioTestCase):
+    def _env(self):
+        return patch.dict(
+            os.environ,
+            {"META_PHONE_NUMBER_ID": "pid1", "META_ACCESS_TOKEN": "token"},
+            clear=False,
+        )
+
+    async def test_exhausted_retries_alerts_owner(self):
+        client = FakeAsyncClient([500, 500, 500, 200])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.httpx.AsyncClient", return_value=client), \
+             patch("messaging.asyncio.sleep", new_callable=AsyncMock):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 4)
+        alert = client.calls[-1]["json"]
+        self.assertEqual(alert["to"], "254700000999")
+        self.assertIn("254700000101", alert["text"]["body"])
+        self.assertIn("HTTP 500", alert["text"]["body"])
+
+    async def test_success_does_not_alert_owner(self):
+        client = FakeAsyncClient([200])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.httpx.AsyncClient", return_value=client):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertTrue(ok)
+        self.assertEqual(len(client.calls), 1)
+
+    async def test_alert_failure_does_not_loop(self):
+        # 3 attempts for the first message, then 3 attempts for the owner alert.
+        client = FakeAsyncClient([500] * (2 * messaging.MAX_SEND_ATTEMPTS))
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.httpx.AsyncClient", return_value=client), \
+             patch("messaging.asyncio.sleep", new_callable=AsyncMock):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 2 * messaging.MAX_SEND_ATTEMPTS)
+        self.assertEqual(client.calls[-1]["json"]["to"], "254700000999")
+
+    async def test_failed_message_to_owner_does_not_alert_owner(self):
+        client = FakeAsyncClient([500, 500, 500])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.httpx.AsyncClient", return_value=client), \
+             patch("messaging.asyncio.sleep", new_callable=AsyncMock):
+            ok = await messaging._send_message(
+                {"to": "254700000999", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 3)
+
+    async def test_empty_owner_phone_does_not_alert(self):
+        client = FakeAsyncClient([500, 500, 500])
+        settings = BusinessSettings(
+            business_name="Demo",
+            business_type="shop",
+            opening_hours="8am-6pm",
+            price_list="Rice: 120",
+            location="Nairobi",
+            tone_of_voice="friendly",
+            owner_phone="",
+        )
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=settings), \
+             patch("messaging.httpx.AsyncClient", return_value=client), \
+             patch("messaging.asyncio.sleep", new_callable=AsyncMock):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 3)
+
+    async def test_network_error_exhausted_alerts_owner(self):
+        error = httpx.ConnectError("down")
+        client = FakeAsyncClient([error, error, error, 200])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.httpx.AsyncClient", return_value=client), \
+             patch("messaging.asyncio.sleep", new_callable=AsyncMock):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 4)
+        self.assertIn("ConnectError", client.calls[-1]["json"]["text"]["body"])
+
+    async def test_client_error_does_not_alert_owner(self):
+        client = FakeAsyncClient([400, 200])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.httpx.AsyncClient", return_value=client):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 1)
 
 
 if __name__ == "__main__":
