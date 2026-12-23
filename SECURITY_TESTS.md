@@ -63,6 +63,15 @@ Date: 2026-12-22
 - Test: Missing Gemini key.
 - Result: Safe fallback message is sent.
 
+## 11. Jobs endpoint
+- Test: POST /jobs/run without the `X-Jobs-Token` header.
+- Result: HTTP 403.
+- Test: POST /jobs/run with a wrong token.
+- Result: HTTP 403.
+- Test: POST /jobs/run when `JOBS_RUN_TOKEN` is not set.
+- Result: HTTP 503. Jobs do not run.
+- Fix: Fail-closed token check in `main.py` calls `hmac.compare_digest`. Tests are in `tests/test_jobs_endpoint.py`.
+
 ## Rerun after fixes
 - Run: `python -m unittest discover -s tests`
 - Result: All tests pass.
