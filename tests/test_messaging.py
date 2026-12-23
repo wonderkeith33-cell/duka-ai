@@ -143,6 +143,7 @@ class TestFailedSendOwnerAlert(unittest.IsolatedAsyncioTestCase):
         client = FakeAsyncClient([500, 500, 500, 200])
         with self._env(), \
              patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.database.save_failed_message") as save_failed, \
              patch("messaging.httpx.AsyncClient", return_value=client), \
              patch("messaging.asyncio.sleep", new_callable=AsyncMock):
             ok = await messaging._send_message(
@@ -150,6 +151,7 @@ class TestFailedSendOwnerAlert(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(ok)
         self.assertEqual(len(client.calls), 4)
+        save_failed.assert_called_once_with("pid1", "254700000101", "HTTP 500")
         alert = client.calls[-1]["json"]
         self.assertEqual(alert["to"], "254700000999")
         self.assertIn("254700000101", alert["text"]["body"])
@@ -227,16 +229,44 @@ class TestFailedSendOwnerAlert(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(client.calls), 4)
         self.assertIn("ConnectError", client.calls[-1]["json"]["text"]["body"])
 
-    async def test_client_error_does_not_alert_owner(self):
+    async def test_client_error_does_not_alert_owner_but_is_saved(self):
         client = FakeAsyncClient([400, 200])
         with self._env(), \
              patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.database.save_failed_message") as save_failed, \
              patch("messaging.httpx.AsyncClient", return_value=client):
             ok = await messaging._send_message(
                 {"to": "254700000101", "type": "text"}, "pid1"
             )
         self.assertFalse(ok)
         self.assertEqual(len(client.calls), 1)
+        save_failed.assert_called_once_with("pid1", "254700000101", "HTTP 400")
+
+    async def test_success_does_not_save_failed_message(self):
+        client = FakeAsyncClient([200])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.database.save_failed_message") as save_failed, \
+             patch("messaging.httpx.AsyncClient", return_value=client):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertTrue(ok)
+        save_failed.assert_not_called()
+
+    async def test_save_failure_does_not_stop_owner_alert(self):
+        client = FakeAsyncClient([500, 500, 500, 200])
+        with self._env(), \
+             patch("messaging.get_business_settings", return_value=OWNER_SETTINGS), \
+             patch("messaging.database.save_failed_message", side_effect=RuntimeError("db down")), \
+             patch("messaging.httpx.AsyncClient", return_value=client), \
+             patch("messaging.asyncio.sleep", new_callable=AsyncMock):
+            ok = await messaging._send_message(
+                {"to": "254700000101", "type": "text"}, "pid1"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(len(client.calls), 4)
+        self.assertEqual(client.calls[-1]["json"]["to"], "254700000999")
 
 
 if __name__ == "__main__":
