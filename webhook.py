@@ -112,132 +112,140 @@ async def _process_webhook(data: dict[str, Any]) -> None:
             system_prompt = build_system_prompt(settings)
 
             for message in value.get("messages", []):
-                from_number = message.get("from")
-                if not from_number:
-                    continue
-                text = ""
-                if message.get("type") == "text":
-                    text = (message.get("text") or {}).get("body", "")
-                if not text:
-                    await send_text_message(from_number, "Hello! Send me a message and I will help.", business_id)
-                    continue
+                try:
+                    await _handle_message(message, business_id, settings, system_prompt)
+                except Exception as error:
+                    print(f"Webhook message error: {type(error).__name__}")
 
-                # Basic spam protection.
-                if not security.rate_limit_ok(from_number):
-                    await send_text_message(from_number, "You are sending too many messages. Please wait a minute.", business_id)
-                    continue
 
-                # Block prompt injection and harmful requests.
-                if security.is_unsafe_input(text):
-                    await send_text_message(from_number, "I can't help with that. The owner will reply soon.", business_id)
-                    if settings.owner_phone:
-                        await send_text_message(settings.owner_phone, f"Unsafe request from {from_number}: {text}", business_id)
-                    continue
+async def _handle_message(message: dict[str, Any], business_id: str, settings, system_prompt: str) -> None:
+    """Handle one message from a verified webhook payload."""
+    from_number = message.get("from")
+    if not from_number:
+        return
+    text = ""
+    if message.get("type") == "text":
+        text = (message.get("text") or {}).get("body", "")
+    if not text:
+        await send_text_message(from_number, "Hello! Send me a message and I will help.", business_id)
+        return
 
-                lowered = text.strip().lower()
+    # Basic spam protection.
+    if not security.rate_limit_ok(from_number):
+        await send_text_message(from_number, "You are sending too many messages. Please wait a minute.", business_id)
+        return
 
-                # Owner can send an offer to opted-in customers as "OFFER: message".
-                if (
-                    settings.offers_enabled
-                    and settings.owner_phone
-                    and from_number == settings.owner_phone
-                    and lowered.startswith("offer:")
-                ):
-                    offer_text = text.split(":", 1)[1].strip()
-                    if not offer_text:
-                        await send_text_message(
-                            from_number, "Send an offer like: OFFER: 10% off rice today", business_id
-                        )
-                    else:
-                        _, confirmation = await features.send_offer_to_customers(
-                            business_id, settings, offer_text
-                        )
-                        await send_text_message(from_number, confirmation, business_id)
-                    continue
+    # Block prompt injection and harmful requests.
+    if security.is_unsafe_input(text):
+        await send_text_message(from_number, "I can't help with that. The owner will reply soon.", business_id)
+        if settings.owner_phone:
+            await send_text_message(settings.owner_phone, f"Unsafe request from {from_number}: {text}", business_id)
+        return
 
-                # Customers choose whether to get offers.
-                if settings.offers_enabled and lowered in features.OPT_IN_PHRASES:
-                    database.upsert_customer(business_id, from_number, opted_in_offers=True)
-                    await send_text_message(
-                        from_number, "You will now get offers from us. Send STOP OFFERS to stop.", business_id
-                    )
-                    continue
-                if lowered in features.OPT_OUT_PHRASES:
-                    database.upsert_customer(business_id, from_number, opted_in_offers=False)
-                    await send_text_message(from_number, "You will not get offers from us.", business_id)
-                    continue
+    lowered = text.strip().lower()
 
-                # Payment request: phone + amount.
-                payment = _parse_payment(text)
-                if payment:
-                    phone, amount = payment
-                    if amount > 100000:
-                        await send_text_message(from_number, "Amount too large. Please contact the owner.", business_id)
-                        continue
-                    order = database.get_pending_order(business_id, from_number)
-                    if not order:
-                        await send_text_message(
-                            from_number, "Please place an order first, then send your phone number and amount to pay.", business_id
-                        )
-                        continue
-                    callback_url = os.getenv("DARAJA_CALLBACK_URL", "")
-                    token = os.getenv("MPESA_CALLBACK_TOKEN", "")
-                    if token and "token=" not in callback_url:
-                        sep = "&" if "?" in callback_url else "?"
-                        callback_url = f"{callback_url}{sep}token={token}"
-                    if not callback_url:
-                        await send_text_message(from_number, "Payment is not configured yet. The owner will contact you.", business_id)
-                        continue
-                    success, checkout_id, msg = await mpesa.stk_push(
-                        phone, amount, str(order.get("id")), callback_url
-                    )
-                    if success and checkout_id:
-                        database.attach_checkout(order["id"], checkout_id, amount)
-                        await send_text_message(
-                            from_number, "Payment request sent to your phone. Enter your M-Pesa PIN to complete.", business_id
-                        )
-                    else:
-                        await send_text_message(from_number, f"Could not send payment request: {msg}", business_id)
-                    continue
+    # Owner can send an offer to opted-in customers as "OFFER: message".
+    if (
+        settings.offers_enabled
+        and settings.owner_phone
+        and from_number == settings.owner_phone
+        and lowered.startswith("offer:")
+    ):
+        offer_text = text.split(":", 1)[1].strip()
+        if not offer_text:
+            await send_text_message(
+                from_number, "Send an offer like: OFFER: 10% off rice today", business_id
+            )
+        else:
+            _, confirmation = await features.send_offer_to_customers(
+                business_id, settings, offer_text
+            )
+            await send_text_message(from_number, confirmation, business_id)
+        return
 
-                # Save orders or bookings when the customer asks for them.
-                if any(k in lowered for k in ["order", "buy", "purchase"]):
-                    database.save_order(business_id, from_number, text)
-                    database.upsert_customer(business_id, from_number)
-                    if settings.owner_phone:
-                        await send_text_message(
-                            settings.owner_phone,
-                            f"New order from {from_number}: {text}",
-                            business_id,
-                        )
-                elif any(k in lowered for k in ["book", "booking", "appointment", "reserve"]):
-                    database.save_booking(
-                        business_id, from_number, text, features.booking_time_iso(text)
-                    )
-                    database.upsert_customer(business_id, from_number)
-                    if settings.owner_phone:
-                        await send_text_message(
-                            settings.owner_phone,
-                            f"New booking from {from_number}: {text}",
-                            business_id,
-                        )
+    # Customers choose whether to get offers.
+    if settings.offers_enabled and lowered in features.OPT_IN_PHRASES:
+        database.upsert_customer(business_id, from_number, opted_in_offers=True)
+        await send_text_message(
+            from_number, "You will now get offers from us. Send STOP OFFERS to stop.", business_id
+        )
+        return
+    if lowered in features.OPT_OUT_PHRASES:
+        database.upsert_customer(business_id, from_number, opted_in_offers=False)
+        await send_text_message(from_number, "You will not get offers from us.", business_id)
+        return
 
-                # Price list with photos, when enabled and the customer asks for prices.
-                if await features.send_price_list_with_photos(
-                    business_id, settings, from_number, text
-                ):
-                    continue
+    # Payment request: phone + amount.
+    payment = _parse_payment(text)
+    if payment:
+        phone, amount = payment
+        if amount > 100000:
+            await send_text_message(from_number, "Amount too large. Please contact the owner.", business_id)
+            return
+        order = database.get_pending_order(business_id, from_number)
+        if not order:
+            await send_text_message(
+                from_number, "Please place an order first, then send your phone number and amount to pay.", business_id
+            )
+            return
+        callback_url = os.getenv("DARAJA_CALLBACK_URL", "")
+        token = os.getenv("MPESA_CALLBACK_TOKEN", "")
+        if token and "token=" not in callback_url:
+            sep = "&" if "?" in callback_url else "?"
+            callback_url = f"{callback_url}{sep}token={token}"
+        if not callback_url:
+            await send_text_message(from_number, "Payment is not configured yet. The owner will contact you.", business_id)
+            return
+        success, checkout_id, msg = await mpesa.stk_push(
+            phone, amount, str(order.get("id")), callback_url
+        )
+        if success and checkout_id:
+            database.attach_checkout(order["id"], checkout_id, amount)
+            await send_text_message(
+                from_number, "Payment request sent to your phone. Enter your M-Pesa PIN to complete.", business_id
+            )
+        else:
+            await send_text_message(from_number, f"Could not send payment request: {msg}", business_id)
+        return
 
-                reply = generate_reply(system_prompt, text)
-                if is_handoff_needed(text):
-                    reply = reply + "\n\nThe owner will reply to you soon."
-                    if settings.owner_phone:
-                        await send_text_message(
-                            settings.owner_phone,
-                            f"Customer {from_number} needs help: {text}",
-                            business_id,
-                        )
-                await send_text_message(from_number, reply, business_id)
+    # Save orders or bookings when the customer asks for them.
+    if any(k in lowered for k in ["order", "buy", "purchase"]):
+        database.save_order(business_id, from_number, text)
+        database.upsert_customer(business_id, from_number)
+        if settings.owner_phone:
+            await send_text_message(
+                settings.owner_phone,
+                f"New order from {from_number}: {text}",
+                business_id,
+            )
+    elif any(k in lowered for k in ["book", "booking", "appointment", "reserve"]):
+        database.save_booking(
+            business_id, from_number, text, features.booking_time_iso(text)
+        )
+        database.upsert_customer(business_id, from_number)
+        if settings.owner_phone:
+            await send_text_message(
+                settings.owner_phone,
+                f"New booking from {from_number}: {text}",
+                business_id,
+            )
+
+    # Price list with photos, when enabled and the customer asks for prices.
+    if await features.send_price_list_with_photos(
+        business_id, settings, from_number, text
+    ):
+        return
+
+    reply = generate_reply(system_prompt, text)
+    if is_handoff_needed(text):
+        reply = reply + "\n\nThe owner will reply to you soon."
+        if settings.owner_phone:
+            await send_text_message(
+                settings.owner_phone,
+                f"Customer {from_number} needs help: {text}",
+                business_id,
+            )
+    await send_text_message(from_number, reply, business_id)
 
 
 @router.post("/mpesa/callback")
