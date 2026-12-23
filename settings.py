@@ -24,6 +24,7 @@ class BusinessSettings:
     booking_reminders_enabled: bool = False
     price_list_photos_enabled: bool = False
     offers_enabled: bool = False
+    offers_monthly_limit: int = 1
 
 
 # A sample business used until the database is connected (Step 4).
@@ -38,14 +39,8 @@ DEFAULT_SETTINGS = BusinessSettings(
 )
 
 
-def get_business_settings(business_id: str) -> BusinessSettings:
-    """Return settings for a business.
-
-    Loads from Supabase when available, otherwise falls back to the default.
-    """
-    row = database.get_business_row(business_id)
-    if not row:
-        return DEFAULT_SETTINGS
+def settings_from_row(row: dict) -> BusinessSettings:
+    """Build settings from one database row."""
     return BusinessSettings(
         business_name=row.get("business_name") or DEFAULT_SETTINGS.business_name,
         business_type=row.get("business_type") or DEFAULT_SETTINGS.business_type,
@@ -59,7 +54,19 @@ def get_business_settings(business_id: str) -> BusinessSettings:
         booking_reminders_enabled=bool(row.get("booking_reminders_enabled", False)),
         price_list_photos_enabled=bool(row.get("price_list_photos_enabled", False)),
         offers_enabled=bool(row.get("offers_enabled", False)),
+        offers_monthly_limit=int(row.get("offers_monthly_limit") or DEFAULT_SETTINGS.offers_monthly_limit),
     )
+
+
+def get_business_settings(business_id: str) -> BusinessSettings:
+    """Return settings for a business.
+
+    Loads from Supabase when available, otherwise falls back to the default.
+    """
+    row = database.get_business_row(business_id)
+    if not row:
+        return DEFAULT_SETTINGS
+    return settings_from_row(row)
 
 
 def build_system_prompt(settings: BusinessSettings) -> str:

@@ -33,5 +33,7 @@ services:
         sync: false
       - key: MPESA_CALLBACK_TOKEN
         sync: false
+      - key: JOBS_RUN_TOKEN
+        sync: false
       - key: DARAJA_BASE_URL
         value: https://sandbox.safaricom.co.ke

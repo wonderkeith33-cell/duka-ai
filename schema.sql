@@ -15,8 +15,14 @@ create table if not exists businesses (
     booking_reminders_enabled boolean default false,
     price_list_photos_enabled boolean default false,
     offers_enabled boolean default false,
+    offers_monthly_limit integer default 1,
+    daily_summary_last_sent date,
     created_at timestamptz default now()
 );
+
+-- Add columns for databases created before the extra features.
+alter table businesses add column if not exists offers_monthly_limit integer default 1;
+alter table businesses add column if not exists daily_summary_last_sent date;
 
 create table if not exists customers (
     id uuid primary key default gen_random_uuid(),
