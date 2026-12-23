@@ -129,6 +129,95 @@ async def _process_webhook(data: dict[str, Any]) -> None:
                     print(f"Webhook message error: {type(error).__name__}")
 
 
+def _short_id(value) -> str:
+    return str(value or "")[:8]
+
+
+async def _handle_owner_command(
+    from_number: str, lowered: str, business_id: str
+) -> bool:
+    """Run an owner command and return True when the message was a command."""
+    parts = lowered.split()
+    command = parts[0] if parts else ""
+    if command == "orders":
+        orders = database.get_recent_orders(business_id, 10)
+        if orders is None:
+            reply = "Could not load orders. Try again later."
+        elif not orders:
+            reply = "No orders yet."
+        else:
+            lines = ["Recent orders:"]
+            for order in orders:
+                details = str(order.get("details") or "")[:60]
+                amount = order.get("amount")
+                amount_text = f"KES {float(amount):,.0f}" if amount is not None else "KES -"
+                lines.append(
+                    f"#{_short_id(order.get('id'))} {order.get('status', 'pending')} | "
+                    f"{order.get('customer_phone', '')} | {amount_text} | {details}"
+                )
+            reply = "\n".join(lines)
+        await send_text_message(from_number, reply, business_id)
+        return True
+    if command == "failures":
+        failures = database.get_recent_failed_messages(business_id, 10)
+        if failures is None:
+            reply = "Could not load failures. Try again later."
+        elif not failures:
+            reply = "No failed WhatsApp messages."
+        else:
+            lines = ["Recent failed WhatsApp messages:"]
+            for item in failures:
+                when = str(item.get("created_at") or "")[:19]
+                lines.append(
+                    f"#{_short_id(item.get('id'))} {item.get('to_phone', '')} | "
+                    f"{item.get('reason', '')} | {when}"
+                )
+            reply = "\n".join(lines)
+        await send_text_message(from_number, reply, business_id)
+        return True
+    if command in ("paid", "cancel"):
+        if len(parts) < 2:
+            example = "PAID <order id>" if command == "paid" else "CANCEL <order id>"
+            await send_text_message(
+                from_number, f"Send it like: {example} (use the first 8 characters).", business_id
+            )
+            return True
+        prefix = parts[1]
+        orders = database.get_recent_orders(business_id, 50)
+        if orders is None:
+            await send_text_message(
+                from_number, "Could not load orders. Try again later.", business_id
+            )
+            return True
+        matches = [o for o in orders if str(o.get("id", "")).startswith(prefix)]
+        if not matches:
+            await send_text_message(from_number, "Order not found.", business_id)
+            return True
+        if len(matches) > 1:
+            await send_text_message(
+                from_number, "More than one order starts with that ID. Send more characters.", business_id
+            )
+            return True
+        order = matches[0]
+        order_id = order.get("id")
+        target = "paid" if command == "paid" else "cancelled"
+        if str(order.get("status", "")).lower() == target:
+            await send_text_message(
+                from_number, f"Order #{_short_id(order_id)} is already {target}.", business_id
+            )
+            return True
+        if database.update_order_status(order_id, target):
+            await send_text_message(
+                from_number, f"Order #{_short_id(order_id)} marked {target}.", business_id
+            )
+        else:
+            await send_text_message(
+                from_number, f"Could not update order #{_short_id(order_id)}.", business_id
+            )
+        return True
+    return False
+
+
 async def _handle_message(message: dict[str, Any], business_id: str, settings, system_prompt: str) -> None:
     """Handle one message from a verified webhook payload."""
     from_number = message.get("from")
@@ -154,6 +243,11 @@ async def _handle_message(message: dict[str, Any], business_id: str, settings, s
         return
 
     lowered = text.strip().lower()
+
+    # Owner commands: ORDERS, FAILURES, PAID <id>, CANCEL <id>.
+    if settings.owner_phone and from_number == settings.owner_phone:
+        if await _handle_owner_command(from_number, lowered, business_id):
+            return
 
     # Owner can send an offer to opted-in customers as "OFFER: message".
     if (
