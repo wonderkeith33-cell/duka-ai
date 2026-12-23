@@ -1,10 +1,16 @@
+import contextlib
+import io
+import json
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+from starlette.background import BackgroundTasks
+from starlette.requests import Request
 
 import main
+import webhook
 
 
 class TestMpesaCallback(unittest.TestCase):
@@ -104,6 +110,58 @@ class TestMpesaCallback(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json().get("status"), "failed")
         upd.assert_called_with("abc", "failed", None, None)
+
+class TestMpesaCallbackReplyTime(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_sent_after_answer(self):
+        os.environ["MPESA_CALLBACK_TOKEN"] = "secret-token"
+        order = {"id": "1", "status": "pending", "customer_phone": "254700000000", "business_id": "pid", "amount": 100}
+        payload = {
+            "Body": {
+                "stkCallback": {
+                    "CheckoutRequestID": "abc",
+                    "ResultCode": 0,
+                    "ResultDesc": "Success",
+                    "CallbackMetadata": {
+                        "Item": [
+                            {"Name": "Amount", "Value": 100},
+                            {"Name": "MpesaReceiptNumber", "Value": "R123"},
+                            {"Name": "PhoneNumber", "Value": 254700000000},
+                        ]
+                    },
+                }
+            }
+        }
+        body = json.dumps(payload).encode("utf-8")
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        request = Request(
+            {"type": "http", "method": "POST", "query_string": b"token=secret-token", "headers": []},
+            receive,
+        )
+        tasks = BackgroundTasks()
+        with patch("webhook.database.get_order_by_checkout", return_value=order), \
+             patch("webhook.database.update_order_payment"), \
+             patch("webhook.send_text_message", new_callable=AsyncMock) as send:
+            result = await webhook.mpesa_callback(request, tasks)
+            send.assert_not_awaited()
+            self.assertEqual(len(tasks.tasks), 1)
+            await tasks()
+            send.assert_awaited_once()
+            self.assertEqual(send.await_args.args[0], "254700000000")
+            self.assertIn("Payment received", send.await_args.args[1])
+        self.assertEqual(result, {"status": "ok"})
+
+    async def test_reply_error_is_logged(self):
+        tasks = BackgroundTasks()
+        tasks.add_task(webhook._send_customer_reply, "254700000000", "Hi", "pid")
+        output = io.StringIO()
+        with patch("webhook.send_text_message", new_callable=AsyncMock, side_effect=RuntimeError("boom")), \
+             contextlib.redirect_stdout(output):
+            await tasks()
+        self.assertIn("M-Pesa reply error: RuntimeError", output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
