@@ -120,6 +120,9 @@ async def _process_webhook(data: dict[str, Any]) -> None:
             system_prompt = build_system_prompt(settings)
 
             for message in value.get("messages", []):
+                message_id = message.get("id")
+                if message_id and not database.claim_message_id(business_id, message_id):
+                    continue
                 try:
                     await _handle_message(message, business_id, settings, system_prompt)
                 except Exception as error:
