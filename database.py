@@ -233,6 +233,76 @@ def update_order_payment(
         print(f"update_order_payment error: {type(error).__name__}")
 
 
+def update_order_status(order_id: str, status: str) -> bool:
+    """Set an order status by order ID. Return True when the update ran."""
+    client = get_client()
+    if client is None:
+        return False
+    try:
+        client.table("orders").update({"status": status}).eq("id", order_id).execute()
+        return True
+    except Exception as error:  # noqa: BLE001
+        print(f"update_order_status error: {type(error).__name__}")
+        return False
+
+
+def get_recent_orders(business_id: str, limit: int = 10) -> Optional[list]:
+    """Return the newest orders for one business, or None when loading fails."""
+    client = get_client()
+    if client is None:
+        return None
+    try:
+        result = (
+            client.table("orders")
+            .select("*")
+            .eq("business_id", business_id)
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return result.data or []
+    except Exception as error:  # noqa: BLE001
+        print(f"get_recent_orders error: {type(error).__name__}")
+        return None
+
+
+def save_failed_message(business_id: str, to_phone: str, reason: str) -> None:
+    """Save a failed WhatsApp send so the owner can see it."""
+    client = get_client()
+    if client is None:
+        return
+    row = {
+        "business_id": business_id,
+        "to_phone": to_phone,
+        "reason": reason,
+        "created_at": _now(),
+    }
+    try:
+        client.table("failed_messages").insert(row).execute()
+    except Exception as error:  # noqa: BLE001
+        print(f"save_failed_message error: {type(error).__name__}")
+
+
+def get_recent_failed_messages(business_id: str, limit: int = 10) -> Optional[list]:
+    """Return the newest failed WhatsApp sends, or None when loading fails."""
+    client = get_client()
+    if client is None:
+        return None
+    try:
+        result = (
+            client.table("failed_messages")
+            .select("*")
+            .eq("business_id", business_id)
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return result.data or []
+    except Exception as error:  # noqa: BLE001
+        print(f"get_recent_failed_messages error: {type(error).__name__}")
+        return None
+
+
 def get_orders_today(business_id: str) -> list:
     client = get_client()
     if client is None:
