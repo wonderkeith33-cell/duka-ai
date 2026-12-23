@@ -43,6 +43,17 @@ Each business has its own switches in the `businesses` table. All are off by def
 
 The scheduler runs inside the app every minute. Set `SCHEDULER_ENABLED=false` only if you want to turn it off. If you created your database before these features, re-run `schema.sql` to add the new columns.
 
+## Owner WhatsApp commands
+
+The owner can run four commands from the owner phone. Only the phone in `businesses.owner_phone` can use them. Other customers get normal answers.
+
+- `FAILURES` lists the 10 newest failed WhatsApp sends: short ID, number, reason, and time.
+- `ORDERS` lists the 10 newest orders: short ID, status, customer phone, amount, and details.
+- `PAID <id>` marks an order paid. `CANCEL <id>` marks it cancelled. Use the first 8 characters of the order ID. The ID must match one order among the 50 newest.
+- A missing ID, an unknown ID, or an ID that matches more than one order gets a clear reply. Sending `PAID` on an order that is already paid does not change it.
+
+These commands need the `failed_messages` table from the latest `schema.sql`. Run it again in Supabase if you added commands before that table existed.
+
 ### Run jobs from outside Render (free plan)
 
 On the Render free plan, the web service sleeps when it has no traffic. The in-app scheduler also stops while the service sleeps. To run due daily summaries and booking reminders on time, call the protected endpoint `/jobs/run` from an external cron.
