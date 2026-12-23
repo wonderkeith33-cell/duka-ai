@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
 import database
 import features
@@ -68,8 +68,8 @@ async def verify_webhook(request: Request) -> Response:
 
 
 @router.post("/webhook")
-async def receive_webhook(request: Request) -> dict[str, str]:
-    """Receive incoming WhatsApp messages and reply."""
+async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> dict[str, str]:
+    """Receive incoming WhatsApp messages and reply without making Meta wait."""
     raw_body = await request.body()
     signature = request.headers.get("X-Hub-Signature-256")
     if not verify_signature(raw_body, signature):
@@ -80,6 +80,29 @@ async def receive_webhook(request: Request) -> dict[str, str]:
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
+    # Sends can retry, so answer Meta now and process after the response.
+    background_tasks.add_task(_process_webhook_safely, data)
+    return {"status": "ok"}
+
+
+async def _process_webhook_safely(data: dict[str, Any]) -> None:
+    """Process a webhook in the background and log any unexpected error."""
+    try:
+        await _process_webhook(data)
+    except Exception as error:
+        print(f"Webhook processing error: {type(error).__name__}")
+
+
+async def _send_customer_reply(to: str, body: str, phone_number_id: str) -> None:
+    """Send an M-Pesa reply in the background and log any unexpected error."""
+    try:
+        await send_text_message(to, body, phone_number_id)
+    except Exception as error:
+        print(f"M-Pesa reply error: {type(error).__name__}")
+
+
+async def _process_webhook(data: dict[str, Any]) -> None:
+    """Handle each message in a verified webhook payload."""
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
@@ -216,12 +239,10 @@ async def receive_webhook(request: Request) -> dict[str, str]:
                         )
                 await send_text_message(from_number, reply, business_id)
 
-    return {"status": "ok"}
-
 
 @router.post("/mpesa/callback")
-async def mpesa_callback(request: Request) -> dict:
-    """Receive Daraja payment result and confirm the order."""
+async def mpesa_callback(request: Request, background_tasks: BackgroundTasks) -> dict:
+    """Receive Daraja payment result and confirm the order without making Daraja wait."""
     # Verify secret token in the callback URL.
     expected_token = os.getenv("MPESA_CALLBACK_TOKEN", "")
     if not expected_token:
@@ -282,18 +303,28 @@ async def mpesa_callback(request: Request) -> dict:
 
     if result_code != 0:
         database.update_order_payment(checkout_id, "failed", None, None)
-        await send_text_message(customer_phone, f"Payment was not completed: {result_desc}", business_phone_number_id)
+        background_tasks.add_task(
+            _send_customer_reply, customer_phone, f"Payment was not completed: {result_desc}", business_phone_number_id
+        )
         return {"status": "failed"}
 
     # Verify amount matches.
     expected_amount = order.get("amount")
     if expected_amount is not None and amount is not None and abs(float(expected_amount) - amount) > 0.01:
         database.update_order_payment(checkout_id, "amount_mismatch", None, amount)
-        await send_text_message(customer_phone, "Payment amount did not match the order. The owner will contact you.", business_phone_number_id)
+        background_tasks.add_task(
+            _send_customer_reply,
+            customer_phone,
+            "Payment amount did not match the order. The owner will contact you.",
+            business_phone_number_id,
+        )
         return {"status": "amount mismatch"}
 
     database.update_order_payment(checkout_id, "paid", receipt, amount)
-    await send_text_message(
-        customer_phone, f"Payment received. Your order is confirmed. Receipt: {receipt}", business_phone_number_id
+    background_tasks.add_task(
+        _send_customer_reply,
+        customer_phone,
+        f"Payment received. Your order is confirmed. Receipt: {receipt}",
+        business_phone_number_id,
     )
     return {"status": "ok"}
