@@ -44,6 +44,23 @@ def _day_bounds_utc(day=None) -> tuple[str, str]:
     return start_local.astimezone(timezone.utc).isoformat(), end_local.astimezone(timezone.utc).isoformat()
 
 
+def claim_message_id(business_id: str, message_id: str) -> bool:
+    """Return True if this Meta message ID is new, False if it was already handled."""
+    client = get_client()
+    if client is None:
+        return True
+    try:
+        client.table("processed_messages").insert(
+            {"message_id": message_id, "business_id": business_id, "created_at": _now()}
+        ).execute()
+        return True
+    except Exception as error:  # noqa: BLE001
+        if getattr(error, "code", "") == "23505":
+            return False
+        print(f"claim_message_id error: {type(error).__name__}")
+        return True
+
+
 def _recent_duplicate(table: str, business_id: str, customer_phone: str, details: str) -> bool:
     """True if the same pending record was saved in the last 5 minutes."""
     client = get_client()
