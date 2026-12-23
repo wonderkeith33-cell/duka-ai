@@ -94,8 +94,8 @@ def _parse_stored_booking_time(value) -> Optional[datetime]:
 
 async def send_daily_summary(
     business_id: str, settings: BusinessSettings, now: Optional[datetime] = None
-) -> str:
-    """Send one business's daily sales summary to the owner."""
+) -> bool:
+    """Send one business's daily sales summary to the owner and report success."""
     local_now = now_eat(now)
     orders = database.get_orders_today(business_id)
     bookings = database.get_bookings_today(business_id)
@@ -112,8 +112,7 @@ async def send_daily_summary(
         f"New bookings today: {len(bookings)}",
     ]
     body = "\n".join(lines)
-    await messaging.send_text_message(settings.owner_phone, body, business_id)
-    return body
+    return await messaging.send_text_message(settings.owner_phone, body, business_id)
 
 
 async def run_daily_summaries(now: Optional[datetime] = None) -> list:
@@ -132,7 +131,8 @@ async def run_daily_summaries(now: Optional[datetime] = None) -> list:
             continue
         if not _time_is_due(local_now, settings.daily_summary_time):
             continue
-        await send_daily_summary(business_id, settings, local_now)
+        if not await send_daily_summary(business_id, settings, local_now):
+            continue
         database.mark_daily_summary_sent(business_id, today)
         sent.append(business_id)
     return sent
@@ -174,7 +174,8 @@ async def run_booking_reminders(now: Optional[datetime] = None) -> list:
                     f"Reminder from {settings.business_name}: your booking "
                     f"({service}) is {day_word} at {booking_at.strftime('%H:%M')}."
                 )
-                await messaging.send_text_message(customer, body, business_id)
+                if not await messaging.send_text_message(customer, body, business_id):
+                    continue
                 database.mark_booking_reminder_sent(booking_id, "day_before")
                 sent.append((booking_id, "day_before"))
             elif (
@@ -185,7 +186,8 @@ async def run_booking_reminders(now: Optional[datetime] = None) -> list:
                     f"Reminder from {settings.business_name}: your booking "
                     f"({service}) is in about 2 hours at {booking_at.strftime('%H:%M')}."
                 )
-                await messaging.send_text_message(customer, body, business_id)
+                if not await messaging.send_text_message(customer, body, business_id):
+                    continue
                 database.mark_booking_reminder_sent(booking_id, "two_hours")
                 sent.append((booking_id, "two_hours"))
     return sent
@@ -222,7 +224,7 @@ async def send_price_list_with_photos(
         else:
             await messaging.send_text_message(to, caption, business_id)
 
-    await messaging.send_text_message(to, "Reply with what you want to order.", business_id)
+    await send_text_message(to, "Reply with what you want to order.", business_id)
     return True
 
 
@@ -239,21 +241,23 @@ async def send_offer_to_customers(
     if not customers:
         return False, "No customers have opted in to offers."
 
-    offer = database.create_offer(business_id, message, settings.offers_monthly_limit)
-    if not offer:
-        return False, "Could not save the offer."
-    offer_id = offer.get("id")
-    sent = 0
+    body = f"Offer from {settings.business_name}: {message}"
+    delivered = []
     for customer in customers:
         phone = customer.get("phone")
         if not phone:
             continue
-        await messaging.send_text_message(
-            phone, f"Offer from {settings.business_name}: {message}", business_id
-        )
-        if offer_id:
-            database.add_offer_recipient(offer_id, phone)
-        sent += 1
+        if await messaging.send_text_message(phone, body, business_id):
+            delivered.append(phone)
+    if not delivered:
+        return False, "Offer was not sent. Please try again."
+
+    offer = database.create_offer(business_id, message, settings.offers_monthly_limit)
+    if not offer:
+        return False, "Offer was sent, but could not be saved."
+    offer_id = offer.get("id")
     if offer_id:
-        database.update_offer_sent_count(offer_id, sent)
-    return True, f"Offer sent to {sent} customer(s)."
+        for phone in delivered:
+            database.add_offer_recipient(offer_id, phone)
+        database.update_offer_sent_count(offer_id, len(delivered))
+    return True, f"Offer sent to {len(delivered)} customer(s)."
