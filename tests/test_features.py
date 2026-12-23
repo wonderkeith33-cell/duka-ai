@@ -203,7 +203,7 @@ class TestOffers(unittest.IsolatedAsyncioTestCase):
              patch("features.database.get_opted_in_customers") as customers, \
              patch("features.messaging.send_text_message", new_callable=AsyncMock) as send:
             ok, message = await features.send_offer_to_customers("pid1", business, "10% off rice")
-        self.assertFalse(self.assertFalse(ok) or False)
+        self.assertFalse(ok)
         self.assertIn("limit", message)
         customers.assert_not_called()
         send.assert_not_awaited()
