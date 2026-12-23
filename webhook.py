@@ -7,13 +7,14 @@ import os
 import re
 from typing import Any, Optional, Tuple
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 
 import database
+import features
 import mpesa
 import security
 from ai import generate_reply
+from messaging import send_image_message, send_text_message
 from settings import build_system_prompt, get_business_settings, is_handoff_needed
 
 router = APIRouter()
@@ -30,31 +31,6 @@ def verify_signature(request_body: bytes, signature_header: str | None) -> bool:
         app_secret.encode("utf-8"), request_body, hashlib.sha256
     ).hexdigest()
     return hmac.compare_digest(expected, signature_header)
-
-
-async def send_text_message(to: str, body: str, phone_number_id: str = "") -> None:
-    """Send a plain text WhatsApp message back to the customer."""
-    if not phone_number_id:
-        phone_number_id = os.getenv("META_PHONE_NUMBER_ID", "")
-    access_token = os.getenv("META_ACCESS_TOKEN", "")
-    if not phone_number_id or not access_token:
-        print("WhatsApp send skipped: missing META_PHONE_NUMBER_ID or META_ACCESS_TOKEN")
-        return
-    url = f"https://graph.facebook.com/v19.0/{phone_number_id}/messages"
-    headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": to,
-        "type": "text",
-        "text": {"body": body},
-    }
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.post(url, headers=headers, json=payload)
-        if response.status_code >= 400:
-            print(f"WhatsApp send failed: {response.status_code} {response.text}")
 
 
 def _parse_payment(text: str) -> Optional[Tuple[str, float]]:
@@ -135,6 +111,39 @@ async def receive_webhook(request: Request) -> dict[str, str]:
                         await send_text_message(settings.owner_phone, f"Unsafe request from {from_number}: {text}", business_id)
                     continue
 
+                lowered = text.strip().lower()
+
+                # Owner can send an offer to opted-in customers as "OFFER: message".
+                if (
+                    settings.offers_enabled
+                    and settings.owner_phone
+                    and from_number == settings.owner_phone
+                    and lowered.startswith("offer:")
+                ):
+                    offer_text = text.split(":", 1)[1].strip()
+                    if not offer_text:
+                        await send_text_message(
+                            from_number, "Send an offer like: OFFER: 10% off rice today", business_id
+                        )
+                    else:
+                        _, confirmation = await features.send_offer_to_customers(
+                            business_id, settings, offer_text
+                        )
+                        await send_text_message(from_number, confirmation, business_id)
+                    continue
+
+                # Customers choose whether to get offers.
+                if settings.offers_enabled and lowered in features.OPT_IN_PHRASES:
+                    database.upsert_customer(business_id, from_number, opted_in_offers=True)
+                    await send_text_message(
+                        from_number, "You will now get offers from us. Send STOP OFFERS to stop.", business_id
+                    )
+                    continue
+                if lowered in features.OPT_OUT_PHRASES:
+                    database.upsert_customer(business_id, from_number, opted_in_offers=False)
+                    await send_text_message(from_number, "You will not get offers from us.", business_id)
+                    continue
+
                 # Payment request: phone + amount.
                 payment = _parse_payment(text)
                 if payment:
@@ -169,7 +178,6 @@ async def receive_webhook(request: Request) -> dict[str, str]:
                     continue
 
                 # Save orders or bookings when the customer asks for them.
-                lowered = text.lower()
                 if any(k in lowered for k in ["order", "buy", "purchase"]):
                     database.save_order(business_id, from_number, text)
                     database.upsert_customer(business_id, from_number)
@@ -180,7 +188,9 @@ async def receive_webhook(request: Request) -> dict[str, str]:
                             business_id,
                         )
                 elif any(k in lowered for k in ["book", "booking", "appointment", "reserve"]):
-                    database.save_booking(business_id, from_number, text, "to be confirmed")
+                    database.save_booking(
+                        business_id, from_number, text, features.booking_time_iso(text)
+                    )
                     database.upsert_customer(business_id, from_number)
                     if settings.owner_phone:
                         await send_text_message(
@@ -188,6 +198,12 @@ async def receive_webhook(request: Request) -> dict[str, str]:
                             f"New booking from {from_number}: {text}",
                             business_id,
                         )
+
+                # Price list with photos, when enabled and the customer asks for prices.
+                if await features.send_price_list_with_photos(
+                    business_id, settings, from_number, text
+                ):
+                    continue
 
                 reply = generate_reply(system_prompt, text)
                 if is_handoff_needed(text):
