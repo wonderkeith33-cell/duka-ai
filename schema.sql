@@ -85,3 +85,10 @@ create table if not exists offer_recipients (
     customer_phone text not null,
     sent_at timestamptz default now()
 );
+
+-- Meta message IDs already handled, to skip repeated webhook deliveries
+create table if not exists processed_messages (
+    message_id text primary key,
+    business_id text,
+    created_at timestamptz default now()
+);
