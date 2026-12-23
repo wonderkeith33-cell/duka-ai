@@ -16,7 +16,7 @@ def _is_retryable_status(status_code: int) -> bool:
     return status_code == 429 or status_code >= 500
 
 
-def _record_failed_send(to: str, phone_number_id: str, reason: str) -> None:
+def _record_failed_send(phone_number_id: str, to: str, reason: str) -> None:
     """Save a failed WhatsApp send in the database. Never stop the send flow."""
     try:
         database.save_failed_message(phone_number_id, to, reason)
@@ -84,11 +84,11 @@ async def _send_message(
             print(f"WhatsApp send failed: {response.status_code}")
             failure_reason = f"HTTP {response.status_code}"
             if not _is_retryable_status(response.status_code):
-                _record_failed_send(payload.get("to", ""), phone_number_id, failure_reason)
+                _record_failed_send(phone_number_id, payload.get("to", ""), failure_reason)
                 return False
         if attempt < MAX_SEND_ATTEMPTS - 1:
             await asyncio.sleep(RETRY_DELAYS[attempt])
-    _record_failed_send(payload.get("to", ""), phone_number_id, failure_reason)
+    _record_failed_send(phone_number_id, payload.get("to", ""), failure_reason)
     if notify_owner:
         try:
             await _notify_owner_of_failure(
